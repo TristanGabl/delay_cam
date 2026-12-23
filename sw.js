@@ -6,7 +6,7 @@ self.addEventListener('fetch', e => {
   e.respondWith((async () => {
     const cache = await caches.open('delay-cam');
     try {
-      const r = await fetch(e.request);
+      const r = await fetch(e.request.url, { cache: 'no-cache' });
       if (r.ok) cache.put(e.request, r.clone());
       return r;
     } catch { return (await cache.match(e.request, { ignoreSearch: true })) || Response.error(); }

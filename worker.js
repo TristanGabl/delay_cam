@@ -6,10 +6,12 @@ const CODECS = ['avc1.640028', 'avc1.4d0028', 'avc1.42e028'];
 let canvas, ctx, fps = 30, delay = 0, reader, track;
 let gen = 0;                            // raised by a reset: older async results are ignored
 let encoder, encKey, picking, lastKey, clock, errors = 0;
-let chunks = [];                        // {t (ms), key, chunk, config}
+let chunks = [];                        // {t (ms), key, chunk, config, rot}
 let decoder, decConfig, next;           // next: index in chunks of the next one to decode
 let skipUntil = 0, seekStart = 0;       // while seeking, frames before skipUntil are not drawn
 let waiting = -1;
+let rot = 0, turnTime = 0;              // clockwise turn that makes a decoded frame upright, and since when
+let upright, wide, lastRot;             // small copy of the live picture, to find rot
 
 onmessage = ({ data: m }) => {
   if (m.canvas) { canvas = m.canvas; fps = m.fps; ctx = canvas.getContext('2d', { alpha: false }); }
@@ -23,6 +25,8 @@ onmessage = ({ data: m }) => {
     } else { m.track.stop(); postMessage({ needFrames: true }); }
   }
   if (m.frame) onFrame(m.frame);
+  if (m.turned) { turnTime = performance.now(); lastRot = null; if (m.guess) setRot(+m.guess); }
+  if (m.upright) { ({ upright, wide } = m); lastKey = -Infinity; }   // compare with the next frame
 };
 
 function reset() {
@@ -93,7 +97,7 @@ async function openEncoder(key, width, height, orientation) {
       if (g !== gen) return;
       if (meta?.decoderConfig) decoderConfig = { ...orientation, ...meta.decoderConfig, optimizeForLatency: true };
       errors = 0;
-      store({ t: chunk.timestamp / 1000, key: chunk.type === 'key', chunk, config: decoderConfig });
+      store({ t: chunk.timestamp / 1000, key: chunk.type === 'key', chunk, config: decoderConfig, rot });
     },
     error(e) { if (mine === encoder) fail(e); },
   });
@@ -116,6 +120,7 @@ function fail(e) {
 function store(rec) {
   chunks.push(rec);
   if (!rec.key) return;
+  if (upright) { findRot(rec, upright, wide); upright = null; }
   // Drop whole groups that even the longest delay no longer needs.
   const oldest = rec.t - MAX_DELAY - 200;
   let cut = 0;
@@ -124,6 +129,54 @@ function store(rec) {
     chunks.splice(0, cut);
     if (next !== undefined) { next -= cut; if (next < 0) next = undefined; }
   }
+}
+
+// --- rotation ---
+
+function setRot(r) {
+  rot = r;
+  for (const c of chunks) if (c.t >= turnTime) c.rot = r;
+}
+
+function drawTurned(g, frame, r, W, H, w, h) {
+  const a = r * Math.PI / 180, cos = Math.round(Math.cos(a)), sin = Math.round(Math.sin(a));
+  g.setTransform(cos, sin, -sin, cos, W / 2, H / 2);
+  g.drawImage(frame, -w / 2, -h / 2, w, h);
+}
+
+const N = 32, small = new OffscreenCanvas(N, N).getContext('2d', { willReadFrequently: true });
+small.imageSmoothingQuality = 'high';
+
+// The turn whose picture correlates best with the live one, if it is clearly better than the others.
+async function findRot(rec, live, wide) {
+  const g = gen, since = turnTime, scores = [];
+  const d = new VideoDecoder({
+    output(frame) {
+      const w = Math.sign(frame.displayWidth - frame.displayHeight);
+      for (const r of [0, 90, 180, 270]) {
+        if (wide * w && (r % 180 ? -w : w) !== wide) continue;
+        drawTurned(small, frame, r, N, N, N, N);
+        scores.push([correlation(small.getImageData(0, 0, N, N).data, live), r]);
+      }
+      frame.close();
+    },
+    error() {},
+  });
+  try { d.configure(rec.config); d.decode(rec.chunk); await d.flush(); d.close(); } catch { return; }
+  if (g !== gen || since !== turnTime || !scores.length) return;
+  scores.sort((a, b) => b[0] - a[0]);
+  const [[best, r], second] = scores;
+  if (best < 0.3 || best - (second?.[0] ?? 0) < 0.15) return;
+  setRot(r);
+  postMessage({ rot: r, sure: r === lastRot });
+  lastRot = r;
+}
+
+function correlation(a, b) {
+  const luma = d => { const o = []; for (let i = 0; i < d.length; i += 4) o.push(d[i] + 2 * d[i + 1] + d[i + 2]);
+    const mean = o.reduce((x, y) => x + y) / o.length; return o.map(x => x - mean); };
+  const x = luma(a), y = luma(b), dot = (p, q) => p.reduce((s, v, i) => s + v * q[i], 0);
+  return dot(x, y) / (Math.sqrt(dot(x, x) * dot(y, y)) || 1);
 }
 
 // --- replay ---
@@ -179,8 +232,11 @@ function closeDecoder() {
 
 function draw(frame) {
   const w = frame.displayWidth, h = frame.displayHeight;
-  if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
-  ctx.drawImage(frame, 0, 0, w, h);
+  let i = Math.min(next ?? 0, chunks.length - 1);
+  while (i > 0 && chunks[i].chunk.timestamp !== frame.timestamp) i--;
+  const r = chunks[i]?.rot ?? rot, [W, H] = r % 180 ? [h, w] : [w, h];
+  if (canvas.width !== W || canvas.height !== H) { canvas.width = W; canvas.height = H; }
+  drawTurned(ctx, frame, r, W, H, w, h);
   seekStart = 0;
   wait(0);
 }
