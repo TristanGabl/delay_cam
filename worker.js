@@ -25,7 +25,7 @@ onmessage = ({ data: m }) => {
     } else { m.track.stop(); postMessage({ needFrames: true }); }
   }
   if (m.frame) onFrame(m.frame);
-  if (m.turned) { turnTime = performance.now(); lastRot = null; if (m.guess) setRot(+m.guess); }
+  if (m.turned) { turnTime = performance.now(); lastRot = null; upright = null; if (m.guess != null) setRot(+m.guess); }
   if (m.upright) { ({ upright, wide } = m); lastKey = -Infinity; }   // compare with the next frame
 };
 

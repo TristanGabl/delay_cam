@@ -85,10 +85,14 @@ const N = 32;
 const small = Object.assign(document.createElement('canvas'), { width: N, height: N }).getContext('2d', { willReadFrequently: true });
 small.imageSmoothingQuality = 'high';
 const turnKey = () => `rot-${facing}-${screen.orientation?.angle ?? 0}`;
+// iPhone turned to the left: the angle is known (front camera seen on an iPhone, back camera is the sensor's own position).
+const known = () => window.orientation === 90 ? (facing === 'user' ? 180 : 0) : null;
 let matching = 0;
 function turned() {
-  worker.postMessage({ turned: true, guess: localStorage[turnKey()] });
-  clearInterval(matching);
+  const fixed = known();
+  worker.postMessage({ turned: true, guess: fixed ?? localStorage[turnKey()] });
+  stopMatching();
+  if (fixed !== null) return;
   matching = setInterval(match, 300);
   updateVideo();
 }
